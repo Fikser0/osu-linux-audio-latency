@@ -1,116 +1,172 @@
-# osu! Linux Low-Latency Audio & Input Guide
+# Linux Low-Latency Audio & Display Guide (osu! & Competitive Gaming)
 
 [![Linux](https://img.shields.io/badge/Platform-Linux-blue?logo=linux)](https://kernel.org)
 [![PipeWire](https://img.shields.io/badge/Audio-PipeWire%201.0%2B-red)](https://pipewire.org)
 [![WirePlumber](https://img.shields.io/badge/Session-WirePlumber%200.5%2B-green)](https://pipewire.pages.freedesktop.org/wireplumber/)
-[![Hyprland](https://img.shields.io/badge/Compositor-Hyprland%20%28Wayland%29-cyan?logo=hyprland)](https://hyprland.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Display](https://img.shields.io/badge/Display-Wayland%20%7C%20X11%20%7C%20Gamescope-cyan)](compositors/README.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/Fikser0/osu-linux-audio-latency/lint.yml?label=ShellCheck)](https://github.com/Fikser0/osu-linux-audio-latency/actions)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Cut **osu!lazer** physical ALSA+USB audio delay on Linux from **~27ms down to ~5.1ms** (~6.5–7.3ms end-to-end) while keeping Discord, browsers, and desktop audio working at the same time—without crackling or offset drift.
+Cut stock Linux PipeWire/ALSA audio latency from **~27ms down to ~2–6ms**—for **onboard sound cards, USB DACs, and USB headsets**—while keeping Discord, browsers, and desktop audio working together without crackling or offset drift.
 
----
-
-## Why Use This?
-
-- **Removes ~22ms of stock audio delay:** Locks BASS (`OSU_TEMP_TESTING_BASS_CONFIG_DEV_PERIOD=-32`), `pipewire-alsa`, PipeWire quantum (`32` frames), and ALSA hardware ring buffers (`period-size=32`, `headroom=32`, `disable-batch=true`).
-- **Fixes Discord/Browser startup crackling:** Forces WirePlumber timer scheduling (`disable-tsched=false`) so background apps opened first don't lock the DAC to a huge buffer.
-- **Zero offset drift between restarts:** Keeps the physical ALSA delay consistent every launch.
-- **No `.NET` GC crashes:** Boosts *only* native audio threads (`Audio*:RR`, `alsa-pipewire`) to `SCHED_FIFO`, keeping `.NET` managed threads at `Nice -11` (`SCHED_OTHER`).
-
-| Metric | Stock Linux (Default PipeWire) | With This Setup |
-|---|---|---|
-| **PipeWire Graph Quantum** | 1024 frames (~23.2ms) | **32 frames (0.725ms)** |
-| **ALSA + USB Delay (`delay`)** | ~1220 samples (~27.6ms) | **~226 samples (~5.12ms)** |
-| **Active Ring Fill (`appl - hw`)** | 512 – 1024 samples (~11.6 – 23.2ms) | **27 – 32 samples (~0.61 – 0.72ms)** |
-| **Startup Order Offset Drift** | ±25.0ms | **0.0ms (Locked)** |
-| **Audio Xruns (Underruns)** | 5 – 15 drops / song | **0 underruns** |
+Built originally for **osu!lazer**, this toolkit also works universally for **Steam / Proton / Wine, CS2, FPS titles, and other rhythm games** across **Hyprland, KDE Plasma 6, GNOME, Sway, Niri, X11, and Gamescope**.
 
 ---
 
-## Quick Setup
+## Hardware Expectations: What Latency Can You Expect?
 
-### 1. Install Prerequisites
-Make sure `pipewire`, `pipewire-alsa`, and `wireplumber` are installed:
-- **Arch / CachyOS:** `sudo pacman -S pipewire pipewire-alsa wireplumber`
-- **Fedora:** `sudo dnf install pipewire pipewire-alsa wireplumber`
-- **Ubuntu / Debian:** `sudo apt install pipewire pipewire-alsa wireplumber`
+Stock Linux PipeWire typically leaves ALSA hardware buffers at **~25–30ms** (and Proton/Wine PulseAudio streams often add another 30–60ms on top).
 
-### 2. Install Configs & Wrapper
+| Audio Hardware | Driver | Stock Linux Delay | Safe Preset (`64` frames) | Ultra Preset (`32` frames) | Notes |
+|---|---|---|---|---|---|
+| **Onboard PCIe Audio** (Realtek ALC897/ALC1220, Intel/AMD HDA, laptops) | `snd_hda_intel` | ~25–30 ms | **~3.5 – 5.0 ms** | **~2.0 – 3.5 ms** | No USB URB FIFO! Often lower physical delay than USB |
+| **External USB DAC / Interface** (Focusrite, Motu, Schiit, Topping, ALC4080) | `snd-usb-audio` | ~27–30 ms | **~6.5 – 8.0 ms** | **~5.1 – 5.5 ms** | Requires `disable-batch = true` (included) |
+| **USB Gaming Headset** (HyperX, Logitech, SteelSeries, etc.) | `snd-usb-audio` | ~27–35 ms | **~6.5 – 9.0 ms** | **~5.5 – 7.0 ms** | Stick to `safe` (`64`) if headset is 48kHz-only |
+| **Bluetooth Headphones** | `bluez` | ~80–250 ms | Not fixable | Not fixable | Wireless codec latency cannot be removed by ALSA tuning |
+
+*Values above are physical ALSA hardware delay (`/proc/asound/.../status` `delay`). End-to-end software + hardware delay adds ~1.5–3ms.*
+
+---
+
+## Quick Start
+
+### 1. Prerequisites
+Ensure `pipewire`, `pipewire-alsa`, `pipewire-pulse`, and `wireplumber` are installed:
+- **Arch / CachyOS:** `sudo pacman -S pipewire pipewire-alsa pipewire-pulse wireplumber`
+- **Fedora:** `sudo dnf install pipewire pipewire-alsa pipewire-pulseaudio wireplumber`
+- **Ubuntu / Debian:** `sudo apt install pipewire pipewire-alsa pipewire-pulse wireplumber`
+
+### 2. Install (Option A: Interactive Installer — Recommended)
+```bash
+git clone https://github.com/Fikser0/osu-linux-audio-latency.git
+cd osu-linux-audio-latency
+./install.sh
+```
+The installer auto-detects your audio hardware and desktop compositor, lets you choose **`safe` (`64` frames, recommended default)** or **`ultra` (`32` frames)**, optionally disables Discord/voice call volume ducking, creates backups of existing files, and supports clean removal via `./install.sh --uninstall`.
+
+Non-interactive examples:
+```bash
+./install.sh --preset safe --yes    # 64 frames (onboard HDA, laptops, general gaming)
+./install.sh --preset ultra --yes   # 32 frames (competitive rhythm games / desktop CPUs)
+./install.sh --uninstall            # Cleanly remove installed files
+```
+
+<details>
+<summary><strong>Option B: Manual Installation (Copy Files Yourself)</strong></summary>
+
 ```bash
 git clone https://github.com/Fikser0/osu-linux-audio-latency.git
 cd osu-linux-audio-latency
 
-# Allow 44.1kHz in PipeWire (stock PipeWire only allows 48kHz)
+# 1. Keep 48kHz desktop default while allowing 44.1kHz for games like osu!
 mkdir -p ~/.config/pipewire/pipewire.conf.d/
 cp pipewire/10-rates.conf ~/.config/pipewire/pipewire.conf.d/
 
-# Lock WirePlumber clock master & ALSA low-latency ring buffer
+# 2. WirePlumber low-latency rules (onboard HDA + USB DACs + input clock-master fix)
+#    Defaults to Safe preset (period-size = 64). Change to 32 inside the file for Ultra.
 mkdir -p ~/.config/wireplumber/wireplumber.conf.d/
-cp wireplumber/51-osu-low-latency.conf ~/.config/wireplumber/wireplumber.conf.d/
+cp wireplumber/51-low-latency-audio.conf ~/.config/wireplumber/wireplumber.conf.d/
 
-# Restart audio stack
+# 3. (Recommended) Prevent Discord/voice calls from lowering game volume by 70%
+cp wireplumber/52-disable-ducking.conf ~/.config/wireplumber/wireplumber.conf.d/
+
+# 4. Restart audio stack
 systemctl --user restart pipewire pipewire-pulse wireplumber
 
-# Install the osu!lazer launch wrapper
+# 5. Install launch wrappers
 mkdir -p ~/.local/bin/
+cp scripts/game-latency-run.sh ~/.local/bin/game-latency-run
 cp scripts/osu-lazer-wrapper.sh ~/.local/bin/osu-lazer-wrapper
-chmod +x ~/.local/bin/osu-lazer-wrapper
+chmod +x ~/.local/bin/game-latency-run ~/.local/bin/osu-lazer-wrapper
 ```
 
-### 3. Launch via the Wrapper
-Run `~/.local/bin/osu-lazer-wrapper` (or set it as `Exec=` in your `.desktop` shortcut / Steam / Lutris).
+</details>
 
-Auto-detected targets (override with `OSU_BIN=/path/to/osu.AppImage`):
-- System package (`osu-lazer` in `$PATH`)
-- AppImage (`~/.local/bin/osu.AppImage`)
-- Flatpak (`sh.ppy.osu`)
+---
 
-### 4. In-Game Settings & Verification
-1. **Audio Device:** Set to **`PipeWire Sound Server`** (or **`Default`**) so Discord and desktop apps stay audible.
-2. **Display & Threading:** Set **Screen Mode** to **`Fullscreen`**, **Frame Limiter** to **`Unlimited`**, and **Threading Mode** to **`MultiThreaded`**.
-3. **Audio Offset:** Hardware delay drops by ~22ms, so recalibrate via the in-game **Offset Wizard** (note: switching to a faster display like a 360Hz OLED also shifts visual timing).
-4. **Verify Live:** While **a map is playing in osu!**, run:
-   ```bash
-   ./scripts/audio-latency-doctor.sh
-   ```
-   *(Running the script while idle / osu! is closed reports `~27ms` because the wrapper resets `clock.force-quantum` to `0` on exit—this is expected).*
+## Launching Games
+
+### Any Game (Steam / Proton / Wine / Lutris / Native)
+Use the universal **`game-latency-run`** wrapper. It temporarily locks PipeWire quantum, sets `PULSE_LATENCY_MSEC`, `PIPEWIRE_LATENCY`, and `PIPEWIRE_ALSA`, switches CPU power mode to `performance` (and restores your previous mode on exit), and safely resets everything when the game closes.
+
+- **Steam Launch Options:**
+  ```bash
+  ~/.local/bin/game-latency-run %command%
+  ```
+- **Combine with Gamescope (for tearing on any compositor):**
+  ```bash
+  ~/.local/bin/game-latency-run gamescope -f -W 2560 -H 1440 -r 240 --immediate-flips --force-grab-cursor -- %command%
+  ```
+- **One-off Ultra override (`32` frames):**
+  ```bash
+  LATENCY_QUANTUM=32 ~/.local/bin/game-latency-run %command%
+  ```
+
+### osu!lazer (Dedicated Wrapper with BASS & `.NET`-Safe RT Boost)
+Launch with `~/.local/bin/osu-lazer-wrapper` (auto-detects system package, `~/.local/bin/osu.AppImage`, Flatpak `sh.ppy.osu`, or custom `OSU_BIN=/path/to/osu.AppImage`):
+- Automatically calculates `OSU_TEMP_TESTING_BASS_CONFIG_DEV_PERIOD`, `PIPEWIRE_LATENCY`, and `PIPEWIRE_ALSA` (`period-bytes` / `buffer-bytes`) from a single `LATENCY_QUANTUM` value (`64` default, `32` for Ultra).
+- Boosts **only** native audio threads (`Audio*:RR`, `alsa-pipewire`) to `SCHED_FIFO` while keeping `.NET` managed threads at `Nice -11` (`SCHED_OTHER`) to prevent `.NET` GC deadlocks.
+- **In-game osu!lazer settings:** Audio Device = **`PipeWire Sound Server`** (or `Default`), Screen Mode = **`Fullscreen`**, Frame Limiter = **`Unlimited`**, Threading Mode = **`MultiThreaded`**, then recalibrate **Audio Offset** with the Offset Wizard.
+
+For game-specific settings (**osu!stable/Wine, Etterna, Quaver, StepMania, CS2, Proton FPS**), see **[`doc/GAMES.md`](doc/GAMES.md)**.
+
+### Verify Live While Playing
+While a game is actively playing audio, run the diagnostic doctor (optionally pass a process name, e.g. `cs2`):
+```bash
+./scripts/audio-latency-doctor.sh
+./scripts/audio-latency-doctor.sh cs2
+```
+*(Running while idle reports stock ~25–30ms because wrappers release `clock.force-quantum` back to `0` on exit—this is expected).*
+
+---
+
+## Display Latency & Raw Input (All Compositors)
+
+Audio is half the pipeline—disable compositor VSync buffering and pointer acceleration for your desktop environment. Full matrix and guides live in **[`compositors/README.md`](compositors/README.md)**:
+
+| Compositor / DE | Tearing | Direct Scanout | Raw Mouse | Config / Guide |
+|---|---|---|---|---|
+| **Hyprland (>= 0.53)** | `allow_tearing = true` + `immediate yes` | `direct_scanout = true` | `accel_profile = flat` | [`compositors/hyprland.conf`](compositors/hyprland.conf) / [Lua](compositors/hyprland-caelestia.lua) |
+| **KDE Plasma 6 (KWin)** | `AllowTearing=true` / GUI toggle | Automatic (fullscreen) | Acceleration -> None | [`compositors/kde-plasma.md`](compositors/kde-plasma.md) |
+| **GNOME (Mutter)** | Upstream MR !3797 (use VRR / Gamescope) | Automatic (fullscreen) | `gsettings` `'flat'` | [`compositors/gnome.md`](compositors/gnome.md) |
+| **Sway (>= 1.9)** | `output * allow_tearing yes` + `for_window` | Automatic | `accel_profile flat` | [`compositors/sway.conf`](compositors/sway.conf) |
+| **Niri** | Client-driven | Automatic | `accel-profile "flat"` | [`compositors/niri.kdl`](compositors/niri.kdl) |
+| **X11 (i3, bspwm, XFCE...)** | Unredirect/disable compositor + `TearFree false` | Native | `libinput` `flat` | [`compositors/x11.md`](compositors/x11.md) |
+| **Gamescope (Universal)** | `--immediate-flips` | Yes | `--force-grab-cursor` | [`compositors/gamescope.md`](compositors/gamescope.md) |
 
 ---
 
 ## Common Fixes & Troubleshooting
 
-### Crackling or pops at `32` frames on weaker CPUs
-`32` frames (`0.725ms`) is aggressive. Stepping up to **`64` frames (`1.45ms`)** adds only `~0.7ms` while doubling margin:
-1. Change `api.alsa.period-size = 32` to `64` in `~/.config/wireplumber/wireplumber.conf.d/51-osu-low-latency.conf` and restart WirePlumber (`systemctl --user restart wireplumber`).
-2. Launch the wrapper with 64-frame overrides:
-   ```bash
-   OSU_TEMP_TESTING_BASS_CONFIG_DEV_PERIOD=-64 \
-   PIPEWIRE_LATENCY="64/44100" \
-   PIPEWIRE_ALSA='{ alsa.format=S32_LE alsa.channels=2 alsa.buffer-bytes=1024 alsa.period-bytes=512 }' \
-   ~/.local/bin/osu-lazer-wrapper
-   ```
-
-### Discord / Vesktop lowers game volume by 70% during calls
-WirePlumber 0.5+ applies role-based ducking (`0.3`) when a voice call is active. Disable it:
+### Crackling or pops at `32` frames (`ultra` preset)
+`32` frames (`~0.7ms`) is aggressive on weaker CPUs, laptops, or some onboard HDA codecs. Switch back to **`64` frames** (`~1.4ms`, adds less than 1ms while doubling headroom):
 ```bash
-mkdir -p ~/.config/wireplumber/wireplumber.conf.d/
-printf 'wireplumber.settings = {\n  linking.role-based.duck-level = 1.0\n}\n' > ~/.config/wireplumber/wireplumber.conf.d/52-disable-ducking.conf
-wpctl settings linking.role-based.duck-level 1.0
+./install.sh --preset safe --yes
+# Or test temporarily without changing configs:
+LATENCY_QUANTUM=64 ~/.local/bin/osu-lazer-wrapper
+```
+
+### Pops, clicks, or wake-up delay on onboard Realtek / Intel / AMD HDA audio
+Many distros enable `snd_hda_intel power_save=1`, putting the onboard codec to sleep after 1 second of silence. Install the optional modprobe template and reboot:
+```bash
+sudo cp system/99-hda-no-powersave.conf /etc/modprobe.d/
 ```
 
 ### `audio-latency-doctor.sh` warns about Realtime or Nice limits
-Grant your user realtime and negative-nice permissions (or install `realtime-privileges` on Arch):
+Grant realtime and negative-nice permissions (or install `realtime-privileges` on Arch), then log out and back in:
 ```bash
-sudo tee /etc/security/limits.d/99-realtime.conf >/dev/null <<EOF
-$USER - rtprio 98
-$USER - nice -15
-$USER - memlock unlimited
-EOF
+sudo cp system/99-realtime.conf /etc/security/limits.d/
+sudo usermod -aG audio "$USER"
 ```
-*(Log out and back in for `limits.d` changes to apply).*
+
+### USB headset or laptop fails to switch to `44100 Hz` in osu!lazer
+Some USB headsets and laptop SOF DSPs only support `48000 Hz`. Override the wrapper rate:
+```bash
+LATENCY_RATE=48000 ~/.local/bin/osu-lazer-wrapper
+```
 
 ### `osu.AppImage` fails to start when AppImageLauncher is installed
-Static `musl` AppImage runtimes conflict with `appimagelauncher`'s `binfmt_misc` handler (`memfd` breaks `/proc/self/exe`). Mask it if needed:
+Static `musl` AppImage runtimes conflict with `appimagelauncher`'s `binfmt_misc` handler. Mask it if needed:
 ```bash
 sudo ln -sf /dev/null /etc/binfmt.d/appimagelauncher.conf
 systemctl --user disable --now appimagelauncherd.service
@@ -118,107 +174,29 @@ systemctl --user disable --now appimagelauncherd.service
 
 ---
 
-## Display, Input & System Tuning
+## Further Reading & Repo Layout
 
-### Hyprland Zero-Lag Display & Raw Input
-Enable Wayland tearing (`wp_tearing_control_v1`) and fullscreen `direct_scanout` in `~/.config/hypr/hyprland.conf` (Hyprland `>= 0.53` syntax—see [`hyprland/osu-tearing.conf`](hyprland/osu-tearing.conf) or [`hyprland/osu-tearing.lua`](hyprland/osu-tearing.lua) for Caelestia Lua):
-```ini
-general {
-    allow_tearing = true
-}
-
-render {
-    direct_scanout = true
-}
-
-windowrule = match:class ^(osu!)$, immediate yes, content game, idle_inhibit focus
-windowrule = match:class ^(sh\.ppy\.osu)$, immediate yes, content game, idle_inhibit focus
-
-input {
-    accel_profile = flat
-    sensitivity = 0.0
-}
-
-misc {
-    vrr = 0
-}
-```
-*(Keep your display at 8-bit SDR `XRGB8888` rather than `bitdepth, 10` so `direct_scanout` engages without 1-second KMS modeset blackouts).*
-
-### Isolate Your USB DAC from 8000Hz Keypads
-An 8000Hz keypad generates 8,000 interrupts/sec. Plug your **USB DAC** into a **CPU-direct USB port**, and keep 8000Hz keypads, tablets, mice, and USB mics on **chipset USB ports**. Verify separate `Bus` numbers with `./scripts/audio-latency-doctor.sh` (Section 5).
-
-### Kernel Scheduler (`scx_lavd`) & OpenTabletDriver
-- **CachyOS / `sched_ext`:** Set `default_sched = "scx_lavd"` in `/etc/scx_loader.toml`.
-- **OpenTabletDriver:** Run `otd-daemon` at `Nice=-11` (`SCHED_OTHER`, never `SCHED_FIFO`):
-  ```bash
-  mkdir -p ~/.config/systemd/user/opentabletdriver.service.d
-  printf "[Service]\nNice=-11\n" > ~/.config/systemd/user/opentabletdriver.service.d/override.conf
-  systemctl --user daemon-reload && systemctl --user restart opentabletdriver.service
-  ```
-
----
-
-## Optional: Pushing Latency Even Further
-
-The default setup above (~5.1ms ALSA+USB, ~6.5–7.3ms end-to-end) hits the practical sweet spot with full desktop audio mixing. The tweaks below can trim additional latency or wakeup jitter, **at the cost of higher CPU/USB load, instability risk, or losing simultaneous desktop audio**—they are **not** applied by default.
-
-### 1. Higher Sample Rate (`88200` / `96000` / `176400 Hz`)
-If your DAC supports higher rates (check `/proc/asound/card0/stream0`), keeping a 32-frame quantum at `88200 Hz` (2× `44100`) or `176400 Hz` (4× `44100`) halves or quarters the time per quantum/headroom (`32 / 88200 = 0.36ms`; `32 / 176400 = 0.18ms`) and can shrink USB URB queue time:
-- Add the target rate to `~/.config/pipewire/pipewire.conf.d/10-rates.conf` (`default.clock.allowed-rates = [ 44100 48000 88200 ]`).
-- Override on launch:
-  ```bash
-  PIPEWIRE_LATENCY="32/88200" ~/.local/bin/osu-lazer-wrapper
-  ```
-  *(The wrapper derives `clock.force-rate` and `clock.force-quantum` from `PIPEWIRE_LATENCY` automatically).*
-- **Tradeoff:** Higher CPU and USB bandwidth; if `BASS` opens at `44100 Hz`, PipeWire resamples (`88200`/`176400` avoids fractional resampling).
-
-### 2. `16`-Frame Quantum & Buffer (`quantum 16` at `44100 Hz`)
-PipeWire defaults to `default.clock.min-quantum = 32`. Lowering it to `16` (`0.36ms`) cuts another `~0.7–1.4ms`:
-- Add `default.clock.min-quantum = 16` to `~/.config/pipewire/pipewire.conf.d/10-rates.conf`.
-- Set `api.alsa.period-size = 16` and `api.alsa.headroom = 16` (or `0`) in WirePlumber, then launch with:
-  ```bash
-  OSU_TEMP_TESTING_BASS_CONFIG_DEV_PERIOD=-16 \
-  PIPEWIRE_LATENCY="16/44100" \
-  PIPEWIRE_ALSA='{ alsa.format=S32_LE alsa.channels=2 alsa.buffer-bytes=256 alsa.period-bytes=128 }' \
-  ~/.local/bin/osu-lazer-wrapper
-  ```
-- **Tradeoff:** Many USB DACs enforce a higher `period_size_min` in `snd_usb_audio`, or will crackle (xrun) when Discord/streaming runs concurrently.
-
-### 3. Direct Exclusive ALSA (`hw:X,0`, Bypassing PipeWire)
-Selecting your DAC's raw ALSA device directly inside osu!lazer (still keeping `OSU_TEMP_TESTING_BASS_CONFIG_DEV_PERIOD=-32`) bypasses `pipewire-alsa`, the PipeWire graph quantum, and PipeWire's ALSA headroom, cutting **~1.5–2.2ms**:
-- **Tradeoff:** Exclusive hardware lock—Discord, browsers, Spotify, and desktop audio cannot use that DAC while osu! is open.
-
-### 4. Eliminating Wakeup Jitter (`/dev/cpu_dma_latency` & PCIe xHCI PM)
-Even with `powerprofilesctl performance`, CPU idle states (`C3`, ~`350 µs` exit latency) and USB host controller runtime PM (`power/control = auto`) can add rare wakeup jitter on aggressive `16/32`-frame buffers:
-- Hold `/dev/cpu_dma_latency` open with `0` (requires write access, e.g. `realtime` group) while osu! runs to keep CPU cores in `C0/C1`.
-- Set `power/control` to `on` for your DAC's PCIe xHCI controller (`/sys/bus/pci/devices/<xhci_bdf>/power/control`).
-- **Tradeoff:** Does **not** reduce average latency—under active 360Hz+ gameplay the CPU and USB bus rarely sleep anyway. Acts strictly as insurance against rare micro-xruns at ultra-low quantums (`16`/`32`).
-
----
-
-## Reference Testbed & Repo Layout
-
-- **CPU / GPU:** AMD Ryzen 7 7700 + Radeon RX 9070 XT
-- **Audio / Mic:** Focusrite Scarlett Solo 4th Gen (USB 2.0) + Fifine USB Mic
-- **Input:** SayoDevice O3C (8000Hz) + Wacom CTL-480 (1000Hz `shavit` firmware, OpenTabletDriver `Nice -11`)
-- **OS / Display:** Arch Linux (`linux-cachyos`, `scx_lavd`), Hyprland (`AOC Q27G4SDR` 2560×1440 @ 360Hz OLED, 8-bit SDR Direct Scanout + Tearing)
+- **[`doc/GAMES.md`](doc/GAMES.md)** — Per-game tuning for osu!lazer, osu!stable (Wine), Etterna/Quaver/StepMania, CS2, and Steam/Proton FPS games.
+- **[`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md)** — Deep-dive signal chain (PipeWire-ALSA & PipeWire-Pulse, PCIe HDA vs USB DAC) and the 9 Linux audio/input traps.
+- **[`doc/ADVANCED.md`](doc/ADVANCED.md)** — Optional extreme tweaks (`88.2/96/176.4 kHz`, `16`-frame quantum, exclusive ALSA `hw:X,0`, `/dev/cpu_dma_latency`, USB xHCI isolation, `scx_lavd`, AMD VR power profile).
 
 ```text
 osu-linux-audio-latency/
-├── README.md                      # Setup guide, troubleshooting & optional tweaks
+├── README.md                          # Main guide & quick start
+├── install.sh                         # Interactive & CLI installer/uninstaller (safe 64 / ultra 32)
 ├── pipewire/
-│   └── 10-rates.conf              # Allows 44.1kHz + 48kHz in PipeWire
+│   └── 10-rates.conf                  # 48kHz desktop default + 44.1kHz allowed
 ├── wireplumber/
-│   └── 51-osu-low-latency.conf    # WirePlumber clock master & ALSA period/headroom rule
-├── hyprland/
-│   ├── osu-tearing.conf           # Hyprland >= 0.53 tearing, scanout & raw input config
-│   └── osu-tearing.lua            # Caelestia / Hyprland Lua snippet
+│   ├── 51-low-latency-audio.conf      # Universal rules: onboard PCIe HDA + USB DAC + input demotion
+│   └── 52-disable-ducking.conf        # Disables 70% Discord/voice call volume ducking
+├── compositors/                       # Hyprland (conf/Lua), KDE Plasma 6, GNOME, Sway, Niri, X11, Gamescope
+├── system/                            # Optional limits.d, HDA no-powersave, AMD GPU udev templates
 ├── scripts/
-│   ├── osu-lazer-wrapper.sh       # Launch wrapper (PipeWire lock, RT boost, power profiles)
-│   └── audio-latency-doctor.sh    # Live diagnostic & latency measurement tool
+│   ├── game-latency-run.sh            # Universal launcher (`game-latency-run %command%` for any game)
+│   ├── osu-lazer-wrapper.sh           # osu!lazer launcher (BASS + PipeWire + .NET-safe RT boost)
+│   └── audio-latency-doctor.sh        # Live diagnostics (HDA/USB, ducking, compositor, any game PID)
 └── doc/
-    └── ARCHITECTURE.md            # Deep-dive signal chain & the 8 Linux audio/input traps
+    ├── GAMES.md                       # Per-game notes (osu!, rhythm games, Steam/Proton/FPS)
+    ├── ARCHITECTURE.md                # Signal chain & the 9 Linux audio/input traps
+    └── ADVANCED.md                    # Optional extreme tuning tweaks
 ```
-
-For full technical explanations of the signal chain and every trap, see **[`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md)**.

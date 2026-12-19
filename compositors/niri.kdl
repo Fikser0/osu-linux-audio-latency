@@ -1,0 +1,30 @@
+// Niri Wayland Low-Latency Gaming & Input Snippet
+// Merge these blocks into your ~/.config/niri/config.kdl
+
+input {
+    mouse {
+        // 1:1 raw mouse input (disable pointer acceleration)
+        accel-profile "flat"
+        accel-speed 0.0
+    }
+}
+
+// Direct scanout into the primary plane is enabled by default in Niri for fullscreen windows.
+// Tearing is handled dynamically when supported by your GPU driver and requested by the client.
+// Optional: Enable overlay planes (test on your hardware; remove if animations drop frames).
+// debug {
+//     enable-overlay-planes
+// }
+
+// Optional: Set your monitor's highest native refresh rate explicitly, e.g.:
+// output "DP-1" {
+//     mode "2560x1440@360.000"
+//     scale 1
+//     // variable-refresh-rate // Uncomment if you prefer VRR instead of fixed max refresh
+// }
+
+// Optional: Window rules for fullscreen games
+// window-rule {
+//     match app-id="^osu!$"
+//     open-fullscreen true
+// }

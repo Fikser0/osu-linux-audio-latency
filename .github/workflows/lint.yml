@@ -1,0 +1,49 @@
+name: Lint Scripts & Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bash syntax check
+        run: |
+          bash -n install.sh scripts/*.sh
+
+      - name: Run ShellCheck
+        run: |
+          shellcheck -x install.sh scripts/*.sh
+
+      - name: Verify Markdown code fences and relative links
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+
+          errors = []
+          for md in sorted(glob.glob("**/*.md", recursive=True)):
+              text = open(md, encoding="utf-8").read()
+              if text.count("`" * 3) % 2 != 0:
+                  errors.append(f"Unbalanced code fences in {md}")
+              stripped = re.sub(r"```.*?```", "", text, flags=re.S)
+              for link in re.findall(r"\[[^\]]+\]\(([^)]+)\)", stripped):
+                  if link.startswith(("http://", "https://", "mailto:", "#")):
+                      continue
+                  target = link.split("#", 1)[0]
+                  if not target:
+                      continue
+                  full = os.path.normpath(os.path.join(os.path.dirname(md), target))
+                  if not os.path.exists(full):
+                      errors.append(f"Broken relative link in {md}: {link} -> {full}")
+
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("All Markdown code fences and relative links are valid.")
+          PY
